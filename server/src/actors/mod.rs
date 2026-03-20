@@ -380,10 +380,6 @@ pub(crate) async fn control_actors(
 
     let margin = (config.lower_limit + config.upper_limit) / 2;
 
-    if producers.len() == 0 && consumers.len() == 0 {
-        return;
-    }
-
     for dev in producers.iter_mut() {
         dev.turn_off().await;
     }
