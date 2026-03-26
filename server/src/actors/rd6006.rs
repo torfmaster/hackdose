@@ -59,7 +59,10 @@ impl Regulator for RD6006 {
         let final_voltage_hundredth_volts = self.rd6006_config.final_voltage_hundredth_volts;
 
         let current_milliamperes =
-            power * 1000 / (self.rd6006_config.final_voltage_hundredth_volts * 10) as isize;
+            target * 1_000_000 / (self.rd6006_config.final_voltage_hundredth_volts * 10);
+
+        let max_milliamperes = 2 * self.rd6006_config.upper_limit_watts * 1_000_000
+            / (self.rd6006_config.final_voltage_hundredth_volts * 10);
 
         task::spawn(async move {
             let ctx = slave.connect().await.unwrap();
@@ -68,12 +71,14 @@ impl Regulator for RD6006 {
                 let _ = rd6006.turn_output_off().await;
             } else {
                 let _ = rd6006
-                    .set_constant_current((current_milliamperes * 1000) as u16)
+                    .set_constant_current(current_milliamperes as u16)
                     .await;
                 let _ = rd6006.set_constant_current_mode(true).await;
                 let _ = rd6006
                     .set_voltage_protection(final_voltage_hundredth_volts as u16)
                     .await;
+                let _ = rd6006.set_current_protection(max_milliamperes as u16).await;
+
                 let _ = rd6006.turn_output_on().await;
             }
         });
@@ -100,16 +105,31 @@ mod registers {
     pub static SET_VOLTAGE_PROTECTION: u16 = 0x52;
     pub static SET_OUTPUT_STATE: u16 = 0x12;
     pub static SET_CONSTANT_CURRENT_MODE: u16 = 0x12;
+    pub(crate) static SET_CURRENT_PROTECTION: u16 = 0x53;
 }
 impl RD6006Device {
     pub fn from_context(ctx: Context) -> Self {
         Self { ctx: ctx }
     }
 
-    pub async fn set_constant_current(&mut self, micro_amperes: u16) -> Result<(), RD6006Error> {
+    pub async fn set_constant_current(&mut self, milli_amperes: u16) -> Result<(), RD6006Error> {
         match self
             .ctx
-            .write_single_register(registers::SET_CURRENT, micro_amperes)
+            .write_single_register(registers::SET_CURRENT, milli_amperes)
+            .await
+        {
+            Ok(e) => match e {
+                Ok(_) => Ok(()),
+                Err(c) => Err(RD6006Error::Domain(c)),
+            },
+            Err(_) => Err(RD6006Error::Technical),
+        }
+    }
+
+    pub async fn set_current_protection(&mut self, micro_amperes: u16) -> Result<(), RD6006Error> {
+        match self
+            .ctx
+            .write_single_register(registers::SET_CURRENT_PROTECTION, micro_amperes)
             .await
         {
             Ok(e) => match e {
