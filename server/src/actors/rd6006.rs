@@ -61,7 +61,7 @@ impl Regulator for RD6006 {
         let current_milliamperes =
             target * 1_000_000 / (self.rd6006_config.final_voltage_hundredth_volts * 10);
 
-        let max_milliamperes = 2 * self.rd6006_config.upper_limit_watts * 1_000_000
+        let max_milliamperes = self.rd6006_config.upper_limit_watts * 1_250_000
             / (self.rd6006_config.final_voltage_hundredth_volts * 10);
 
         task::spawn(async move {
