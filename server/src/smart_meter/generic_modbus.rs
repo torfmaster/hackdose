@@ -25,6 +25,8 @@ pub(crate) fn spawn_modbus_producer(
             loop {
                 let ctx = con.modbus_slave.connect().await;
                 if let Ok(mut ctx) = ctx {
+                    let date = Utc::now();
+
                     let v = timeout(
                         Duration::from_secs(5),
                         ctx.read_holding_registers(con.register, 1),
@@ -33,7 +35,6 @@ pub(crate) fn spawn_modbus_producer(
                     if let Ok(Ok(Ok(v))) = v {
                         match v.first() {
                             Some(v) => {
-                                let date = Utc::now();
                                 let v = (*v as i16) as i32;
                                 let data = DataPoint { date, value: v };
                                 energy_data.put(data).await;
