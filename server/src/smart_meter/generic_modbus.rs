@@ -7,6 +7,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_modbus::client::Reader;
+use tracing::{debug, error};
 
 use crate::{data::EnergyData, smart_meter::GenericModbusCounterSlaveData};
 
@@ -35,7 +36,9 @@ pub(crate) fn spawn_modbus_producer(
                     if let Ok(Ok(Ok(v))) = v {
                         match v.first() {
                             Some(v) => {
+                                debug!("Received energy value {}", (*v as i16));
                                 let v = (*v as i16) as i32;
+
                                 let data = DataPoint { date, value: v };
                                 energy_data.put(data).await;
                                 energy_data.log_data(data).await;
@@ -44,6 +47,7 @@ pub(crate) fn spawn_modbus_producer(
                             None => (),
                         }
                     } else {
+                        error!("Error while receiving energy values {:?}", v);
                         break;
                     }
                     sleep(Duration::from_millis(con.poll_intervall_millis as u64)).await;

@@ -2,6 +2,7 @@ use std::cmp::{max, min};
 
 use serde::{Deserialize, Serialize};
 use tokio::task;
+use tracing::{debug, error};
 
 use crate::{actors::Regulator, config::ModbusSlave};
 use tokio_modbus::prelude::*;
@@ -33,10 +34,11 @@ pub(crate) struct MarstekCharge {
 #[async_trait::async_trait]
 impl Regulator for MarstekCharge {
     async fn change_power(&mut self, power: isize) {
-        println!(
+        debug!(
             "Change power of Marstek Charge by {} current power {}",
             power, self.current_watts
         );
+
         let target = power;
 
         let target = (target + self.current_watts as isize) as isize;
@@ -44,24 +46,26 @@ impl Regulator for MarstekCharge {
 
         let target = min(target, self.upper_limit_watts);
 
-        println!("Setting Marstek Charge to power of {}", target);
+        debug!("Setting Marstek Charge to power of {}", target);
 
         let slave = self.modbus_slave.clone();
 
         task::spawn(async move {
             let mut ctx = slave.connect().await.unwrap();
-            let _ = ctx
-                .write_single_register(
-                    marstek_registers::RS485_CONTROL_MODE,
-                    marstek_registers::RS485_ENABLED,
-                )
-                .await;
-            let _ = ctx
-                .write_single_register(marstek_registers::STATE, marstek_registers::STATE_CHARGE)
-                .await;
-            let _ = ctx
+
+            let r = ctx
                 .write_single_register(marstek_registers::FORCIBLE_CHARGE_WATTS, target as u16)
                 .await;
+            if let Err(e) = r {
+                error!("Error while setting charge {:?}", e);
+            }
+
+            let r = ctx
+                .write_single_register(marstek_registers::STATE, marstek_registers::STATE_CHARGE)
+                .await;
+            if let Err(e) = r {
+                error!("Error while setting charge {:?}", e);
+            }
         });
 
         self.current_watts = target;
@@ -81,7 +85,7 @@ pub(crate) struct MarstekDischarge {
 #[async_trait::async_trait]
 impl Regulator for MarstekDischarge {
     async fn change_power(&mut self, power: isize) {
-        println!(
+        debug!(
             "Change power of Marstek Discharge by {} current power {}",
             power, self.current_watts
         );
@@ -93,7 +97,7 @@ impl Regulator for MarstekDischarge {
 
         let target = min(target, self.upper_limit_watts);
 
-        println!("Setting Marstek Discharge to power of {}", target);
+        debug!("Setting Marstek Discharge to power of {}", target);
 
         self.current_watts = target;
 
@@ -101,12 +105,18 @@ impl Regulator for MarstekDischarge {
 
         task::spawn(async move {
             let mut ctx = modbus_slave.connect().await.unwrap();
-            let _ = ctx
-                .write_single_register(marstek_registers::STATE, marstek_registers::STATE_DISCHARGE)
-                .await;
-            let _ = ctx
+            let r = ctx
                 .write_single_register(marstek_registers::FORCIBLE_DISCHARGE_WATTS, target as u16)
                 .await;
+            if let Err(e) = r {
+                error!("Error while setting charge {:?}", e);
+            }
+            let r = ctx
+                .write_single_register(marstek_registers::STATE, marstek_registers::STATE_DISCHARGE)
+                .await;
+            if let Err(e) = r {
+                error!("Error triggering discharge setting charge {:?}", e);
+            }
         });
     }
 

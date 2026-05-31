@@ -13,6 +13,7 @@ use std::{collections::HashMap, path::PathBuf};
 use tokio::fs::File;
 use tokio::io::BufReader;
 use tokio::time::sleep;
+use tracing::instrument;
 
 use actors::control_actors;
 use rest::serve_rest_endpoint;
@@ -65,7 +66,9 @@ impl Args {
 }
 
 #[tokio::main(worker_threads = 2)]
+#[instrument]
 async fn main() {
+    tracing_subscriber::fmt::init();
     let args = Args::parse();
     let config = args.get_config_file().await;
     let energy_data = EnergyData::try_from_file(&config).await;

@@ -134,6 +134,7 @@ impl EnergyData {
 
         let data = File::open(old_filename.clone()).await;
 
+        let _ = tokio::fs::remove_file(&new_filename).await;
         let mut log = tokio::fs::OpenOptions::new()
             .append(true)
             .create(true)
