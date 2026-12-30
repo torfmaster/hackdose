@@ -1,7 +1,8 @@
 # Hackdose app with leptos (proof of concept)
 
 - **Monitoring:** power at the grid connection. Drag across the diagram to select
-  a timeframe and see the energy imported and exported in it.
+  a timeframe and see the energy imported and exported in it. The grey area is
+  the hysteresis currently configured in the server.
 - **Actors:** state of the configured producers and consumers. Needs a server
   with the `/api/actors` endpoint.
 

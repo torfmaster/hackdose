@@ -55,8 +55,17 @@ pub struct ActorStatus {
     pub busy_until: Option<DateTime<Utc>>,
 }
 
+/// Range of the grid power in which the actors are left unchanged
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Hysteresis {
+    pub lower_watts: i32,
+    pub upper_watts: i32,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ControlStatus {
+    #[serde(default)]
+    pub hysteresis: Option<Hysteresis>,
     /// Last meter reading handled by the control loop
     pub grid_power: Option<DataPoint>,
     pub actors: Vec<ActorStatus>,

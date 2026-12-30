@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use hackdose_server_shared::DataPoint;
+use hackdose_server_shared::{DataPoint, Hysteresis};
 use leptos::{ev, html, prelude::*};
 use web_sys::PointerEvent;
 
@@ -28,8 +28,12 @@ struct Scale {
 }
 
 impl Scale {
-    fn new(points: &[DataPoint], span: Span, width: f64) -> Self {
-        let values = || points.iter().map(|p| p.value as f64);
+    fn new(points: &[DataPoint], hysteresis: Option<Hysteresis>, span: Span, width: f64) -> Self {
+        let limits = hysteresis.map(|h| [h.lower_watts, h.upper_watts]);
+        let values = || {
+            let points = points.iter().map(|p| p.value);
+            points.chain(limits.into_iter().flatten()).map(f64::from)
+        };
         let min = values().fold(0.0, f64::min);
         let max = values().fold(0.0, f64::max);
         let raw_step = ((max - min) / 5.0).max(10.0);
@@ -102,6 +106,7 @@ fn paths(points: &[DataPoint], scale: Scale) -> (String, String) {
 pub fn PowerChart(
     #[prop(into)] points: Signal<Arc<Vec<DataPoint>>>,
     #[prop(into)] span: Signal<Span>,
+    #[prop(into)] hysteresis: Signal<Option<Hysteresis>>,
     selection: RwSignal<Option<Span>>,
 ) -> impl IntoView {
     let container = NodeRef::<html::Div>::new();
@@ -119,7 +124,14 @@ pub fn PowerChart(
     on_cleanup(move || resize.remove());
 
     let scale = Memo::new(move |_| {
-        points.with(|p| Scale::new(visible(p, span.get()), span.get(), width.get()))
+        points.with(|p| {
+            Scale::new(
+                visible(p, span.get()),
+                hysteresis.get(),
+                span.get(),
+                width.get(),
+            )
+        })
     });
     let drawn =
         Memo::new(move |_| points.with(|p| paths(visible(p, scale.get().span), scale.get())));
@@ -210,6 +222,22 @@ pub fn PowerChart(
         (horizontal, vertical)
     };
 
+    let hysteresis_area = move || {
+        let scale = scale.get();
+        hysteresis.get().map(|limits| {
+            let top = scale.y(limits.upper_watts as f64);
+            view! {
+                <rect
+                    class="hysteresis"
+                    x=LEFT
+                    y=top
+                    width=scale.plot_width()
+                    height=(scale.y(limits.lower_watts as f64) - top).max(0.0)
+                />
+            }
+        })
+    };
+
     let selected_area = move || {
         let scale = scale.get();
         selection.get().map(|selected| {
@@ -293,6 +321,7 @@ pub fn PowerChart(
                         />
                     </clipPath>
                 </defs>
+                {hysteresis_area}
                 {selected_area}
                 {grid}
                 <g class="import" clip-path="url(#above)">

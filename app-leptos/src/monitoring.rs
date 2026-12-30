@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use hackdose_server_shared::DataPoint;
+use hackdose_server_shared::{DataPoint, Hysteresis};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    api::fetch_power,
+    api::{fetch_actors, fetch_power},
     chart::PowerChart,
     energy::summarize,
     time::{format_duration, format_local, from_input, to_input, Span},
@@ -36,6 +36,14 @@ pub fn Monitoring() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let loading = RwSignal::new(false);
     let latest_request = StoredValue::new(0);
+
+    let hysteresis = RwSignal::new(None::<Hysteresis>);
+    spawn_local(async move {
+        // The diagram is useful without it, e.g. with servers not providing it
+        if let Ok(status) = fetch_actors().await {
+            hysteresis.try_set(status.hysteresis);
+        }
+    });
 
     let load = move |millis: i64| {
         let span = Span::last(millis);
@@ -143,9 +151,24 @@ pub fn Monitoring() -> impl IntoView {
             <div class="legend">
                 <span class="key import">"Import from grid"</span>
                 <span class="key export">"Export to grid"</span>
+                {move || {
+                    hysteresis
+                        .get()
+                        .map(|limits| {
+                            view! {
+                                <span class="key hysteresis">
+                                    {format!(
+                                        "Hysteresis ({} to {} W)",
+                                        limits.lower_watts,
+                                        limits.upper_watts,
+                                    )}
+                                </span>
+                            }
+                        })
+                }}
                 <span class="muted">"Drag to select a timeframe, click to clear it"</span>
             </div>
-            <PowerChart points=points span=shown selection=selection />
+            <PowerChart points=points span=shown hysteresis=hysteresis selection=selection />
             {move || {
                 (!loading.get() && points.with(|p| p.is_empty()))
                     .then(|| view! { <p class="muted">"No readings in this timeframe"</p> })

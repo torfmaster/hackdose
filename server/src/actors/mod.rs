@@ -4,7 +4,7 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, Utc};
-use hackdose_server_shared::{ActorRole, ActorStatus, ControlStatus, DataPoint};
+use hackdose_server_shared::{ActorRole, ActorStatus, ControlStatus, DataPoint, Hysteresis};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc::Receiver, watch};
 
@@ -452,7 +452,14 @@ fn control_status(
         .zip(consumer_charge_levels)
         .map(|((config, state), level)| state.status(config.name(), ActorRole::Consumer, *level));
     let actors = producers.chain(consumers).collect();
-    ControlStatus { grid_power, actors }
+    ControlStatus {
+        hysteresis: Some(Hysteresis {
+            lower_watts: config.lower_limit as i32,
+            upper_watts: config.upper_limit as i32,
+        }),
+        grid_power,
+        actors,
+    }
 }
 
 pub(crate) async fn control_actors(
@@ -661,6 +668,13 @@ upper_limit: 50
 
         let status = control_status(&config, &[], &[consumer], &[Some(42)], None);
 
+        assert_eq!(
+            status.hysteresis,
+            Some(Hysteresis {
+                lower_watts: -100,
+                upper_watts: 50,
+            })
+        );
         assert_eq!(
             status.actors,
             vec![ActorStatus {
