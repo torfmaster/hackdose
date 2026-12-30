@@ -11,7 +11,8 @@ use tracing::{debug, error, info};
 
 use crate::{data::EnergyData, serial::FrameLog, smart_meter::GenericModbusCounterSlaveData};
 
-// Failed connections are retried immediately, so repeated errors are throttled
+// Without a pause, retries would block the runtime if the serial port is missing
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 const CONNECTION_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) fn spawn_modbus_producer(
@@ -39,6 +40,7 @@ pub(crate) fn spawn_modbus_producer(
                         error!("Cannot connect to smart meter: {:?}", e);
                         connection_error_logged = Some(Instant::now());
                     }
+                    sleep(RETRY_DELAY).await;
                 }
                 if let Ok(mut ctx) = ctx {
                     if connection_error_logged.take().is_some() {
@@ -66,6 +68,7 @@ pub(crate) fn spawn_modbus_producer(
                         }
                     } else {
                         error!("Error while receiving energy values {:?}", v);
+                        sleep(RETRY_DELAY).await;
                         break;
                     }
                     sleep(Duration::from_millis(con.poll_intervall_millis as u64)).await;
