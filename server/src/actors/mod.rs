@@ -82,6 +82,13 @@ impl ActorState {
     }
 }
 
+/// Whether a meter reading was taken before the last change of any actor took
+/// effect. Reacting to such a reading would correct the same deviation twice
+/// and make the system swing.
+fn is_change_pending(actors: &[ActorState], reading: DateTime<Utc>) -> bool {
+    actors.iter().any(|actor| actor.wait_until > Some(reading))
+}
+
 enum ActorStateType {
     Switching(SwitchingActorState),
     Regulating(RegulatingActorState),
@@ -389,6 +396,10 @@ pub(crate) async fn control_actors(
     }
 
     while let Some((received, timestamp)) = rx.recv().await {
+        if is_change_pending(&producers, timestamp) || is_change_pending(&consumers, timestamp) {
+            continue;
+        }
+
         let system_state = compute_system_state(&producers, &consumers);
         let received = received as isize;
 
@@ -477,6 +488,7 @@ pub(crate) async fn control_actors(
                                     if *power <= power_consumption && !*on {
                                         switch.on().await;
                                         *on = true;
+                                        consumer.set_busy();
                                         break;
                                     }
                                 }
@@ -484,7 +496,6 @@ pub(crate) async fn control_actors(
                                     unreachable!()
                                 }
                             }
-                            consumer.set_busy();
                         } else {
                             if difference_left <= 0 {
                                 break;
@@ -497,6 +508,53 @@ pub(crate) async fn control_actors(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    struct TestRegulator(usize);
+
+    #[async_trait::async_trait]
+    impl Regulator for TestRegulator {
+        async fn change_power(&mut self, power: isize) {
+            self.0 = max(0, self.0 as isize + power) as usize;
+        }
+
+        fn power(&self) -> usize {
+            self.0
+        }
+    }
+
+    fn actor(watts: usize) -> ActorState {
+        ActorState {
+            wait_until: None,
+            time_until_effective_seconds: 5,
+            special_state: ActorStateType::Regulating(RegulatingActorState {
+                regulator: Box::new(TestRegulator(watts)),
+                max_power: 2500,
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn any_change_pauses_control_until_it_is_effective() {
+        for is_increase in [true, false] {
+            let mut actors = [actor(0), actor(1000)];
+            let now = Utc::now();
+            assert!(!is_change_pending(&actors, now));
+
+            if is_increase {
+                actors[1].increase_effect_by(200).await;
+            } else {
+                actors[1].reduce_effect_by(200).await;
+            }
+
+            assert!(is_change_pending(&actors, now + Duration::seconds(4)));
+            assert!(!is_change_pending(&actors, now + Duration::seconds(6)));
         }
     }
 }
