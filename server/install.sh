@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eux
 
-pushd ../app
+pushd ../app-leptos
 trunk build --release
 popd
 

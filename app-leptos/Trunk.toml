@@ -1,0 +1,10 @@
+[build]
+# The content security policy trunk derives from nonces would block the stylesheet
+create_nonce = false
+
+[serve]
+port = 8090
+
+# Start hackdose-server locally or tunnel the port of an installation
+[[proxy]]
+backend = "http://localhost:8080/api"

@@ -14,13 +14,15 @@ use crate::{
     actors::Regulator,
     config::{ModbusError, ModbusSlave},
 };
-use tokio_modbus::{prelude::*, ExceptionCode};
+use tokio_modbus::{client::Context, prelude::*, ExceptionCode};
 
 mod marstek_registers {
     pub(super) const STATE: u16 = 0xa41a;
     pub(super) const FORCIBLE_CHARGE_WATTS: u16 = 0xa424;
     pub(super) const FORCIBLE_DISCHARGE_WATTS: u16 = 0xa425;
     pub(super) const RS485_CONTROL_MODE: u16 = 0xA410;
+    /// In percent. Differs on third generation devices, which reject this register.
+    pub(super) const CHARGE_LEVEL: u16 = 32104;
 
     pub(super) const STATE_CHARGE: u16 = 1;
     pub(super) const STATE_DISCHARGE: u16 = 2;
@@ -53,6 +55,35 @@ async fn response<T, E: Debug>(
     }
 }
 
+async fn connect(slave: &ModbusSlave) -> Result<Context, CommandError> {
+    timeout(RESPONSE_TIMEOUT, slave.connect())
+        .await
+        .map_err(|_| CommandError::Timeout)?
+        .map_err(CommandError::Connection)
+}
+
+async fn read_charge_level(slave: &ModbusSlave) -> Option<u8> {
+    let result = async {
+        let mut ctx = connect(slave).await?;
+        response(ctx.read_holding_registers(marstek_registers::CHARGE_LEVEL, 1)).await
+    }
+    .await;
+    match result {
+        Ok(values) => values
+            .first()
+            .and_then(|level| u8::try_from(*level).ok())
+            .filter(|level| *level <= 100),
+        Err(CommandError::Rejected(e)) => {
+            debug!("Marstek does not support reading the charge level: {:?}", e);
+            None
+        }
+        Err(e) => {
+            warn!("Cannot read charge level of Marstek: {:?}", e);
+            None
+        }
+    }
+}
+
 async fn execute_command(
     slave: &ModbusSlave,
     command: &str,
@@ -60,10 +91,7 @@ async fn execute_command(
     watts: usize,
     state: u16,
 ) -> Result<(), CommandError> {
-    let mut ctx = timeout(RESPONSE_TIMEOUT, slave.connect())
-        .await
-        .map_err(|_| CommandError::Timeout)?
-        .map_err(CommandError::Connection)?;
+    let mut ctx = connect(slave).await?;
 
     match response(ctx.read_holding_registers(marstek_registers::RS485_CONTROL_MODE, 1)).await {
         Ok(mode) if mode.first() == Some(&marstek_registers::RS485_ENABLED) => {
@@ -162,6 +190,10 @@ impl Regulator for MarstekCharge {
     fn power(&self) -> usize {
         self.current_watts as usize
     }
+
+    async fn charge_level(&mut self) -> Option<u8> {
+        read_charge_level(&self.modbus_slave).await
+    }
 }
 
 pub(crate) struct MarstekDischarge {
@@ -213,7 +245,7 @@ mod test {
         net::TcpListener,
     };
 
-    async fn discharge_with_battery(answers: bool) -> MarstekDischarge {
+    async fn battery(answers: bool) -> ModbusSlave {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -224,13 +256,17 @@ mod test {
                 if !answers {
                     continue;
                 }
+                let register = u16::from_be_bytes([request[8], request[9]]);
                 if request[7] == 3 {
+                    let value = match register {
+                        marstek_registers::CHARGE_LEVEL => 26,
+                        _ => control_mode,
+                    };
                     let mut reply = vec![request[0], request[1], 0, 0, 0, 5, request[6], 3, 2];
-                    reply.extend(control_mode.to_be_bytes());
+                    reply.extend(value.to_be_bytes());
                     socket.write_all(&reply).await.unwrap();
                     continue;
                 }
-                let register = u16::from_be_bytes([request[8], request[9]]);
                 if register == marstek_registers::RS485_CONTROL_MODE {
                     control_mode = u16::from_be_bytes([request[10], request[11]]);
                 }
@@ -245,11 +281,21 @@ mod test {
             "slave_adress: 1\nmodbus_connection: !TCP\n  url: {}\n",
             address
         );
+        serde_yaml::from_str(&config).unwrap()
+    }
+
+    async fn discharge_with_battery(answers: bool) -> MarstekDischarge {
         MarstekDischarge {
-            modbus_slave: serde_yaml::from_str(&config).unwrap(),
+            modbus_slave: battery(answers).await,
             upper_limit_watts: 2500,
             current_watts: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn reads_charge_level_if_battery_answers() {
+        assert_eq!(read_charge_level(&battery(true).await).await, Some(26));
+        assert_eq!(read_charge_level(&battery(false).await).await, None);
     }
 
     #[tokio::test]

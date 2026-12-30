@@ -2,6 +2,7 @@ use business::handle_power_events;
 use chrono::{DateTime, Utc};
 use clap::Parser;
 use data::EnergyData;
+use hackdose_server_shared::ControlStatus;
 use hackdose_sml_parser::application::domain::AnyValue;
 use hackdose_sml_parser::application::obis::Obis;
 use hackdose_sml_parser::message_stream::sml_message_stream;
@@ -104,7 +105,10 @@ async fn main() {
     }
 
     let control_actors_config = config.clone();
-    tokio::task::spawn(async move { control_actors(&mut rx, &control_actors_config).await });
+    let (status_tx, status_rx) = tokio::sync::watch::channel(ControlStatus::default());
+    tokio::task::spawn(
+        async move { control_actors(&mut rx, &control_actors_config, status_tx).await },
+    );
 
     let rest_event_mutex = mutex.clone();
     let rest_config = config.clone();
@@ -118,7 +122,7 @@ async fn main() {
         }
     });
 
-    serve_rest_endpoint(rest_event_mutex, rest_energy_data, &rest_config).await;
+    serve_rest_endpoint(rest_event_mutex, rest_energy_data, status_rx, &rest_config).await;
 }
 
 #[cfg(test)]

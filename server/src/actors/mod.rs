@@ -1,8 +1,12 @@
-use std::cmp::{max, min};
+use std::{
+    cmp::{max, min},
+    time::Instant,
+};
 
 use chrono::{DateTime, Duration, Utc};
+use hackdose_server_shared::{ActorRole, ActorStatus, ControlStatus, DataPoint};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::{mpsc::Receiver, watch};
 
 use crate::{
     actors::{
@@ -26,6 +30,8 @@ mod marstek;
 mod opendtu;
 pub(crate) mod rd6006;
 mod tasmota;
+
+const CHARGE_LEVEL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct SwitchingActorConfiguration {
@@ -194,6 +200,10 @@ trait PowerSwitch {
 trait Regulator {
     async fn change_power(&mut self, power: isize);
     fn power(&self) -> usize;
+    /// Reads the charge level in percent, if the device has a storage
+    async fn charge_level(&mut self) -> Option<u8> {
+        None
+    }
 }
 
 impl ActorState {
@@ -367,9 +377,88 @@ fn compute_system_state(producers: &[ActorState], consumers: &[ActorState]) -> S
     }
 }
 
+impl ActorConfiguration {
+    fn name(&self) -> &'static str {
+        match self {
+            ActorConfiguration::Switching(switching) => match &switching.actor {
+                SwitchingActorType::HS100(_) => "HS100",
+                SwitchingActorType::Tasmota(_) => "Tasmota",
+            },
+            ActorConfiguration::Regulating(regulating) => match &regulating.actor {
+                RegulatingActorType::Ahoy(_) => "Ahoy DTU",
+                RegulatingActorType::OpenDtu(_) => "OpenDTU",
+                RegulatingActorType::MarstekCharge(_) => "Marstek charge",
+                RegulatingActorType::MarstekDischarge(_) => "Marstek discharge",
+                RegulatingActorType::EZ1M(_) => "EZ1M",
+                RegulatingActorType::RD6006(_) => "RD6006",
+            },
+        }
+    }
+}
+
+impl ActorState {
+    async fn charge_level(&mut self) -> Option<u8> {
+        match &mut self.special_state {
+            ActorStateType::Switching(_) => None,
+            ActorStateType::Regulating(state) => state.regulator.charge_level().await,
+        }
+    }
+
+    fn status(&self, name: &str, role: ActorRole, charge_level_percent: Option<u8>) -> ActorStatus {
+        let (power_watts, max_power_watts) = match &self.special_state {
+            ActorStateType::Switching(state) => {
+                (if state.on { state.power } else { 0 }, state.power)
+            }
+            ActorStateType::Regulating(state) => (state.regulator.power(), state.max_power),
+        };
+        ActorStatus {
+            name: name.to_string(),
+            role,
+            power_watts,
+            max_power_watts,
+            active: self.is_active(),
+            charge_level_percent,
+            busy_until: self.wait_until,
+        }
+    }
+}
+
+async fn read_charge_levels(actors: &mut [ActorState]) -> Vec<Option<u8>> {
+    let mut levels = Vec::with_capacity(actors.len());
+    for actor in actors {
+        levels.push(actor.charge_level().await);
+    }
+    levels
+}
+
+fn control_status(
+    config: &Configuration,
+    producers: &[ActorState],
+    consumers: &[ActorState],
+    consumer_charge_levels: &[Option<u8>],
+    grid_power: Option<DataPoint>,
+) -> ControlStatus {
+    let producers = config
+        .actors
+        .producers
+        .iter()
+        .zip(producers)
+        .map(|(config, state)| state.status(config.name(), ActorRole::Producer, None));
+    let consumers = config
+        .actors
+        .consumers
+        .iter()
+        .zip(consumers)
+        .zip(consumer_charge_levels)
+        .map(|((config, state), level)| state.status(config.name(), ActorRole::Consumer, *level));
+    let actors = producers.chain(consumers).collect();
+    ControlStatus { grid_power, actors }
+}
+
 pub(crate) async fn control_actors(
     rx: &mut Receiver<(i32, DateTime<Utc>)>,
     config: &Configuration,
+    status: watch::Sender<ControlStatus>,
 ) {
     let mut producers = config
         .actors
@@ -395,11 +484,25 @@ pub(crate) async fn control_actors(
         dev.turn_off().await;
     }
 
+    let mut charge_levels = read_charge_levels(&mut consumers).await;
+    let mut charge_levels_read = Instant::now();
+    status.send_replace(control_status(
+        config,
+        &producers,
+        &consumers,
+        &charge_levels,
+        None,
+    ));
+
     while let Some((received, timestamp)) = rx.recv().await {
+        let grid_power = DataPoint {
+            date: timestamp,
+            value: received,
+        };
         if is_change_pending(&producers, timestamp) || is_change_pending(&consumers, timestamp) {
+            status.send_modify(|status| status.grid_power = Some(grid_power));
             continue;
         }
-
         let system_state = compute_system_state(&producers, &consumers);
         let received = received as isize;
 
@@ -509,12 +612,68 @@ pub(crate) async fn control_actors(
                 }
             }
         }
+
+        // Reading in the control loop avoids collisions with commands on the bus
+        if charge_levels_read.elapsed() >= CHARGE_LEVEL_INTERVAL {
+            charge_levels = read_charge_levels(&mut consumers).await;
+            charge_levels_read = Instant::now();
+        }
+
+        status.send_replace(control_status(
+            config,
+            &producers,
+            &consumers,
+            &charge_levels,
+            Some(grid_power),
+        ));
     }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn reports_status_of_configured_actors() {
+        let config: Configuration = serde_yaml::from_str(
+            "
+actors:
+  producers: []
+  consumers:
+    - !Switching
+      actor: !Tasmota
+        url: http://localhost
+      time_until_effective_seconds: 5
+      power: 200
+power_measurement: !SmlSmartMeter
+  ttys_location: /dev/null
+  gpio_power_pin: 1
+log_location: energy.log
+lower_limit: -100
+upper_limit: 50
+",
+        )
+        .unwrap();
+        let mut consumer = ActorState::from_configuration(&config.actors.consumers[0]);
+        if let ActorStateType::Switching(state) = &mut consumer.special_state {
+            state.on = true;
+        }
+
+        let status = control_status(&config, &[], &[consumer], &[Some(42)], None);
+
+        assert_eq!(
+            status.actors,
+            vec![ActorStatus {
+                name: "Tasmota".to_string(),
+                role: ActorRole::Consumer,
+                power_watts: 200,
+                max_power_watts: 200,
+                active: true,
+                charge_level_percent: Some(42),
+                busy_until: None,
+            }]
+        );
+    }
 
     struct TestRegulator(usize);
 

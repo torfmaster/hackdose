@@ -1,0 +1,27 @@
+[package]
+name = "hackdose_app_leptos"
+version = "0.1.0"
+edition = "2021"
+authors = ["Philipp Vollmer"]
+license = "MIT OR Apache-2.0"
+description = "Proof of concept: hackdose web frontend with leptos"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4.30", default-features = false, features = ["clock", "wasmbind"] }
+console_error_panic_hook = "0.1"
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+hackdose_server_shared = { version = "0.1.0", path = "../server_shared" }
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+web-sys = { version = "0.3", features = ["DomRect", "Element", "PointerEvent", "SvgElement"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+opt-level = "s"
+lto = true
+
+# Separate workspace, so that the dependencies of this proof of concept do not
+# affect the lockfile of the server and the yew app
+[workspace]
