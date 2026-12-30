@@ -13,7 +13,7 @@ use std::{collections::HashMap, path::PathBuf};
 use tokio::fs::File;
 use tokio::io::BufReader;
 use tokio::time::sleep;
-use tracing::instrument;
+use tracing::{info, instrument};
 
 use actors::control_actors;
 use rest::serve_rest_endpoint;
@@ -28,6 +28,7 @@ mod business;
 mod config;
 mod data;
 mod rest;
+mod serial;
 mod smart_meter;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -70,6 +71,11 @@ impl Args {
 async fn main() {
     tracing_subscriber::fmt::init();
     let args = Args::parse();
+    info!(
+        "Starting hackdose {} with config {}",
+        env!("CARGO_PKG_VERSION"),
+        args.config.display()
+    );
     let config = args.get_config_file().await;
     let energy_data = EnergyData::try_from_file(&config).await;
     let (mut tx, mut rx) = tokio::sync::mpsc::channel::<(i32, DateTime<Utc>)>(100);

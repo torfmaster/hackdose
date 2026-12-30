@@ -5,6 +5,8 @@ use tokio_modbus::{
 };
 use tokio_serial::SerialStream;
 
+use crate::serial::{FrameLog, LoggingSerial};
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct TcpModbusConnectionData {
     url: String,
@@ -53,18 +55,26 @@ pub(crate) enum ModbusConnection {
 
 #[derive(Debug)]
 pub(crate) enum ModbusError {
-    ConnectionError,
+    // The cause is only read through the Debug output in log messages
+    ConnectionError(#[allow(dead_code)] String),
 }
 
 impl ModbusSlave {
     pub(crate) async fn connect(&self) -> Result<Context, ModbusError> {
+        self.connect_with_frame_log(FrameLog::Debug).await
+    }
+
+    pub(crate) async fn connect_with_frame_log(
+        &self,
+        frame_log: FrameLog,
+    ) -> Result<Context, ModbusError> {
         match &self.modbus_connection {
             ModbusConnection::TCP(config) => {
                 let socket_addr = config.url.parse().unwrap();
                 let slave = Slave(1);
                 tcp::connect_slave(socket_addr, slave)
                     .await
-                    .map_err(|_| ModbusError::ConnectionError)
+                    .map_err(|e| ModbusError::ConnectionError(format!("{}: {}", config.url, e)))
             }
             ModbusConnection::RTU(config) => {
                 let slave = Slave(1);
@@ -88,8 +98,10 @@ impl ModbusSlave {
                     .stop_bits(stop_bits)
                     .flow_control(flow_control)
                     .parity(parity);
-                let port =
-                    SerialStream::open(&builder).map_err(|_| ModbusError::ConnectionError)?;
+                let port = SerialStream::open(&builder).map_err(|e| {
+                    ModbusError::ConnectionError(format!("{}: {}", config.ttys_location, e))
+                })?;
+                let port = LoggingSerial::new(port, config.ttys_location.clone(), frame_log);
 
                 Ok(rtu::attach_slave(port, slave))
             }

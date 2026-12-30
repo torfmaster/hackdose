@@ -4,6 +4,9 @@ Description=Hackdose
 [Service]
 ExecStart=/usr/bin/hackdose-server --config /etc/hackdose.yaml
 Restart=on-failure
+# Can be overridden in /etc/environment
+Environment=RUST_LOG=info,hackdose_server::serial=debug
+Environment=NO_COLOR=1
 EnvironmentFile=/etc/environment
 
 [Install]
