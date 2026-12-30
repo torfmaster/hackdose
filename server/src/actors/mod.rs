@@ -177,11 +177,10 @@ impl ActorState {
                     power
                 }
                 ActorStateType::Regulating(state) => {
-                    let remaining_potential =
-                        state.max_power as isize - state.regulator.power() as isize;
+                    let power_in_use = state.regulator.power();
                     state.regulator.change_power(-(power as isize)).await;
                     self.set_busy();
-                    min(remaining_potential, power as isize) as usize
+                    min(power_in_use, power)
                 }
             }
         } else {
@@ -729,5 +728,13 @@ upper_limit: 50
             assert!(is_change_pending(&actors, now + Duration::seconds(4)));
             assert!(!is_change_pending(&actors, now + Duration::seconds(6)));
         }
+    }
+
+    #[tokio::test]
+    async fn reduction_reports_the_power_actually_reduced() {
+        // Close to the maximum: the whole reduction is effective
+        assert_eq!(actor(2400).reduce_effect_by(500).await, 500);
+        // Only the power in use can be reduced
+        assert_eq!(actor(100).reduce_effect_by(500).await, 100);
     }
 }
